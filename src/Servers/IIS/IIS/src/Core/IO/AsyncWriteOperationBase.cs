@@ -9,11 +9,10 @@ namespace Microsoft.AspNetCore.Server.IIS.Core.IO;
 
 internal abstract class AsyncWriteOperationBase : AsyncIOOperation
 {
-    private const int HttpDataChunkStackLimit = 128; // 16 bytes per HTTP_DATA_CHUNK
-
     private NativeSafeHandle? _requestHandler;
     private ReadOnlySequence<byte> _buffer;
     private MemoryHandle[]? _handles;
+    private HTTP_DATA_CHUNK[]? _dataChunks;
 
     public void Initialize(NativeSafeHandle requestHandler, ReadOnlySequence<byte> buffer)
     {
@@ -35,21 +34,17 @@ internal abstract class AsyncWriteOperationBase : AsyncIOOperation
 
         var bufferLength = (int)_buffer.Length;
 
-        if (chunkCount < HttpDataChunkStackLimit)
+        // IIS can retain the HTTP_DATA_CHUNK descriptors while an asynchronous
+        // WriteEntityChunks operation is pending. Keep the descriptor storage
+        // alive and at a stable address for the lifetime of this operation.
+        if (_dataChunks == null || _dataChunks.Length < chunkCount)
         {
-            // To avoid stackoverflows, we will only stackalloc if the write size is less than the StackChunkLimit
-            // The stack size is IIS is by default 128/256 KB, so we are generous with this threshold.
-            var chunks = stackalloc HTTP_DATA_CHUNK[chunkCount];
-            hr = WriteSequence(_requestHandler, chunkCount, _buffer, chunks, out completionExpected);
+            _dataChunks = GC.AllocateUninitializedArray<HTTP_DATA_CHUNK>(chunkCount, pinned: true);
         }
-        else
+
+        fixed (HTTP_DATA_CHUNK* pDataChunks = _dataChunks)
         {
-            // Otherwise allocate the chunks on the heap.
-            var chunks = new HTTP_DATA_CHUNK[chunkCount];
-            fixed (HTTP_DATA_CHUNK* pDataChunks = chunks)
-            {
-                hr = WriteSequence(_requestHandler, chunkCount, _buffer, pDataChunks, out completionExpected);
-            }
+            hr = WriteSequence(_requestHandler, chunkCount, _buffer, pDataChunks, out completionExpected);
         }
 
         bytes = bufferLength;
